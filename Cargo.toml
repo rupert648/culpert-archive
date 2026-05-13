@@ -1,0 +1,28 @@
+[package]
+name = "culpert-archive"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Cloudflare Worker that stores culpert pprof profiles in R2, indexed by commit SHA in D1."
+repository = "https://github.com/rupert648/culpert-archive"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+worker = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Constant-time bearer-token comparison. Three lines if we wanted to
+# hand-roll it; just take the crate.
+subtle = "2"
+
+[profile.release]
+# wasm size matters — Workers free tier caps compressed bundle at 1 MB.
+# These knobs trim a fair bit without hurting throughput meaningfully
+# (we're I/O-bound on R2/D1 anyway).
+opt-level = "z"        # optimise for size, not speed
+lto = true             # whole-program optimisation
+codegen-units = 1      # better cross-crate inlining at the cost of build time
+panic = "abort"        # smaller; we don't catch panics across the wasm boundary
+strip = true

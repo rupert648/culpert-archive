@@ -1,0 +1,34 @@
+# Cloudflare Worker config. After cloning, you'll need to:
+#
+#   1. wrangler login
+#   2. wrangler r2 bucket create culpert-profiles
+#   3. wrangler d1 create culpert-archive
+#      (paste the printed database_id into the [[d1_databases]] block below)
+#   4. wrangler d1 execute culpert-archive --file=migrations/0001_init.sql
+#   5. openssl rand -hex 32 | wrangler secret put AUTH_TOKEN
+#   6. wrangler deploy
+#
+# Locally: `wrangler dev` (uses --local by default, simulating R2/D1
+# on disk under .wrangler/state/).
+
+name = "culpert-archive"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-11-15"
+
+# `worker-build` translates our Rust crate into the JS shim Workers expects.
+# Installed lazily on first build via the line below.
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+# R2 bucket binding. The Worker accesses this as `env.PROFILES`.
+# Bindings are commented out for the initial scaffold commit; uncomment
+# (and create the resources) when the storage handlers land.
+#
+# [[r2_buckets]]
+# binding = "PROFILES"
+# bucket_name = "culpert-profiles"
+#
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "culpert-archive"
+# database_id = "PASTE-FROM-wrangler-d1-create-OUTPUT"

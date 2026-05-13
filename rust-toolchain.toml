@@ -1,0 +1,7 @@
+# Match culpert's pin — same reasoning, plus we need a recent stable for
+# workers-rs's macros. Bumping is fine, dropping is not.
+[toolchain]
+channel = "1.95"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
+targets = ["wasm32-unknown-unknown"]
