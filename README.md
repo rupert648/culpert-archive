@@ -19,9 +19,13 @@ The worker never parses the pprof bytes — it just holds onto them. Everything 
 ```sh
 # One-time
 rustup target add wasm32-unknown-unknown
-cargo install -q worker-build wrangler
+cargo install worker-build
 
-# Run locally — uses .wrangler/state/ as simulated R2/D1 (no deploy needed)
+# wrangler is a Node/TypeScript CLI, not a Rust crate. `cargo install
+# wrangler` would pull the abandoned Rust-based wrangler 1.x — don't.
+npm install -g wrangler          # or: npx wrangler@latest <cmd>
+
+# Run locally — uses .wrangler/state/ as simulated R2/D1, no deploy needed.
 wrangler dev
 ```
 
