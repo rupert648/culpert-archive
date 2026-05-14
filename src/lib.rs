@@ -16,67 +16,71 @@ use worker::*;
 /// Single Worker entry point. `worker-build` wires this into the JS
 /// shim Workers invokes; the `#[event]` macro generates the FFI
 /// plumbing.
+///
+/// The router is built fresh on each request — cheap (it's just a few
+/// `matchit::Router::insert` calls into a small radix tree) and saves
+/// us from sharing the router across the wasm boundary.
 #[event(fetch)]
-async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    let method = req.method();
-    let path = req.path();
-
-    match (method, path.as_str()) {
-        // Health — no auth.
-        (Method::Get, "/v1/health") => health(),
-
-        // Auth-flow smoke test (kept around as doc-by-example).
-        (Method::Get, "/v1/auth/test") => {
-            if let Err(resp) = auth::require_auth(&req, &env) {
+async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
+    Router::new()
+        // No auth: liveness check.
+        .get("/v1/health", |_, _| health())
+        // Auth-flow smoke test (kept as doc-by-example).
+        .get_async("/v1/auth/test", |req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
                 return Ok(resp);
             }
             auth_test()
-        }
-
-        // GET /v1/profiles — list. Optional ?branch=...&limit=...
-        (Method::Get, "/v1/profiles") => {
-            if let Err(resp) = auth::require_auth(&req, &env) {
+        })
+        // List, newest first. Optional ?branch and ?limit.
+        .get_async("/v1/profiles", |req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
                 return Ok(resp);
             }
-            handle_list(&req, &env).await
-        }
-
-        // GET /v1/profiles/latest — latest for a given branch. ?branch=main
-        (Method::Get, "/v1/profiles/latest") => {
-            if let Err(resp) = auth::require_auth(&req, &env) {
+            handle_list(&req, &ctx.env).await
+        })
+        // Most recent profile for a branch. Requires ?branch=<name>.
+        // Pattern is matched BEFORE the generic :sha route — matchit
+        // prefers literal segments over params, so order in this builder
+        // doesn't matter, but listing literals first is clearer to read.
+        .get_async("/v1/profiles/latest", |req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
                 return Ok(resp);
             }
-            handle_latest(&req, &env).await
-        }
-
-        // GET /v1/profiles/{sha}        → raw .pb.gz
-        // GET /v1/profiles/{sha}/info   → JSON metadata only
-        (Method::Get, p) if p.starts_with("/v1/profiles/") => {
-            if let Err(resp) = auth::require_auth(&req, &env) {
+            handle_latest(&req, &ctx.env).await
+        })
+        // Metadata only — D1 row as JSON, no R2 read.
+        .get_async("/v1/profiles/:sha/info", |req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
                 return Ok(resp);
             }
-            let rest = &p["/v1/profiles/".len()..];
-            if let Some(sha) = rest.strip_suffix("/info") {
-                if store::is_valid_commit_sha(sha) {
-                    return handle_info(&env, sha).await;
-                }
-            } else if store::is_valid_commit_sha(rest) {
-                return handle_download(&env, rest).await;
-            }
-            Response::error("not_found", 404)
-        }
-
-        // POST /v1/profiles/{sha}[?branch=...] — upload.
-        (Method::Post, p) if p.starts_with("/v1/profiles/") => {
-            if let Err(resp) = auth::require_auth(&req, &env) {
+            let Some(sha) = ctx.param("sha").cloned() else {
+                return Response::error("missing :sha path parameter", 400);
+            };
+            handle_info(&ctx.env, &sha).await
+        })
+        // Download the raw `.pb.gz` bytes.
+        .get_async("/v1/profiles/:sha", |req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
                 return Ok(resp);
             }
-            let commit_sha = p.strip_prefix("/v1/profiles/").unwrap_or("").to_string();
-            handle_upload(&mut req, &env, &commit_sha).await
-        }
-
-        _ => Response::error("not_found", 404),
-    }
+            let Some(sha) = ctx.param("sha").cloned() else {
+                return Response::error("missing :sha path parameter", 400);
+            };
+            handle_download(&ctx.env, &sha).await
+        })
+        // Upload a profile under the given SHA. Body is raw `.pb.gz`.
+        .post_async("/v1/profiles/:sha", |mut req, ctx| async move {
+            if let Err(resp) = auth::require_auth(&req, &ctx.env) {
+                return Ok(resp);
+            }
+            let Some(sha) = ctx.param("sha").cloned() else {
+                return Response::error("missing :sha path parameter", 400);
+            };
+            handle_upload(&mut req, &ctx.env, &sha).await
+        })
+        .run(req, env)
+        .await
 }
 
 fn health() -> Result<Response> {
@@ -124,13 +128,12 @@ async fn handle_download(env: &Env, commit_sha: &str) -> Result<Response> {
     };
 
     let resp = Response::from_bytes(bytes)?;
-    // worker::Headers uses interior mutability; the underlying JS
+    // worker::Headers uses interior mutability — the underlying JS
     // Headers object is what's actually being poked.
     let headers = Headers::new();
     headers.set("Content-Type", "application/octet-stream")?;
-    // Recommended hint to clients that this is a binary blob, not a
-    // page to render. Filename uses the commit SHA so `curl -O` lands
-    // somewhere sensible.
+    // Hint to clients that this is a binary blob, not a page to render.
+    // Filename uses the commit SHA so `curl -O` lands somewhere sensible.
     headers.set(
         "Content-Disposition",
         &format!("attachment; filename=\"{commit_sha}.pb.gz\""),
