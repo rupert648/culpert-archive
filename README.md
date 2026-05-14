@@ -43,6 +43,12 @@ cargo install worker-build
 # would pull the abandoned Rust-based wrangler 1.x — don't.
 npm install -g wrangler          # or use: npx wrangler@latest <cmd>
 
+# Local copy of the wrangler config — gitignored so your future
+# database_id doesn't end up in the repo. For local dev the placeholder
+# id in the template is fine; wrangler --local ignores the id and only
+# uses the database_name.
+cp wrangler.toml.example wrangler.toml
+
 # Local auth token for `wrangler dev`. `.dev.vars` is gitignored.
 echo 'AUTH_TOKEN=local-dev-secret' > .dev.vars
 
@@ -95,11 +101,15 @@ curl -s -H "Authorization: Bearer local-dev-secret" \
 ## Deploying to Cloudflare
 
 ```sh
+# 0. Make a real wrangler.toml from the template (gitignored — your
+#    database_id stays out of the repo).
+cp wrangler.toml.example wrangler.toml
+
 # 1. Auth + resources (one-time per account).
 wrangler login
 wrangler r2 bucket create culpert-profiles
 wrangler d1 create culpert-archive
-# → copy the printed `database_id` into wrangler.toml's [[d1_databases]] block.
+# → paste the printed `database_id` into your local wrangler.toml.
 
 # 2. Apply schema to the remote DB.
 wrangler d1 execute culpert-archive --remote --file=migrations/0001_init.sql
@@ -206,7 +216,7 @@ The trade-off is that D1 doesn't have searchable fields beyond commit/branch/tim
 ```
 culpert-archive/
 ├── Cargo.toml                # cdylib + worker 0.8 + serde + subtle
-├── wrangler.toml             # bindings, build command
+├── wrangler.toml.example     # template — `cp` to wrangler.toml (gitignored)
 ├── rust-toolchain.toml       # pin 1.95
 ├── migrations/
 │   └── 0001_init.sql         # D1 schema

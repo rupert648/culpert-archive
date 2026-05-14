@@ -3,3 +3,8 @@
 /.wrangler
 *.log
 .dev.vars
+
+# Per-deployment wrangler config — the committed template is
+# `wrangler.toml.example`. Each deployer cps it to `wrangler.toml` and
+# fills in their own database_id (and anything else they want to tweak).
+wrangler.toml

@@ -1,0 +1,38 @@
+# Template wrangler.toml. After cloning:
+#
+#   cp wrangler.toml.example wrangler.toml
+#   # then fill in `database_id` below per step 3 of the deploy recipe.
+#
+# `wrangler.toml` itself is gitignored — your deployment-specific IDs
+# don't end up in this repo. The values below are the same for everyone;
+# only `database_id` is per-deployment.
+#
+# Deploy recipe (see README.md for full context):
+#
+#   1. wrangler login
+#   2. wrangler r2 bucket create culpert-profiles
+#   3. wrangler d1 create culpert-archive
+#      → paste the printed database_id into the [[d1_databases]] block below
+#   4. wrangler d1 execute culpert-archive --remote --file=migrations/0001_init.sql
+#   5. openssl rand -hex 32 | wrangler secret put AUTH_TOKEN
+#   6. wrangler deploy
+#
+# Locally: `wrangler dev` (simulates R2/D1 under .wrangler/state/v3/).
+
+name = "culpert-archive"
+main = "build/worker/shim.mjs"
+compatibility_date = "2025-11-15"
+
+[build]
+command = "cargo install -q worker-build && worker-build --release"
+
+[[r2_buckets]]
+binding = "PROFILES"
+bucket_name = "culpert-profiles"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "culpert-archive"
+# Replace with the id printed by `wrangler d1 create culpert-archive`.
+# Ignored in `wrangler dev --local` mode — only the database_name matters there.
+database_id = "PUT-YOURS-HERE"
