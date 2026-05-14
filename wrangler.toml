@@ -20,15 +20,22 @@ compatibility_date = "2025-11-15"
 [build]
 command = "cargo install -q worker-build && worker-build --release"
 
-# R2 bucket binding. The Worker accesses this as `env.PROFILES`.
-# Bindings are commented out for the initial scaffold commit; uncomment
-# (and create the resources) when the storage handlers land.
+# R2 bucket — accessed as `env.bucket("PROFILES")` from Rust.
+# For `wrangler dev --local` this is simulated under .wrangler/state/v3/r2/;
+# for prod, create the bucket first via `wrangler r2 bucket create culpert-profiles`.
+[[r2_buckets]]
+binding = "PROFILES"
+bucket_name = "culpert-profiles"
+
+# D1 — accessed as `env.d1("DB")`. Same story: local sim under
+# .wrangler/state/v3/d1/, real DB created via `wrangler d1 create culpert-archive`.
 #
-# [[r2_buckets]]
-# binding = "PROFILES"
-# bucket_name = "culpert-profiles"
-#
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "culpert-archive"
-# database_id = "PASTE-FROM-wrangler-d1-create-OUTPUT"
+# `database_id` is required by wrangler's schema validator but is IGNORED
+# in --local mode. Replace it with the id printed by `wrangler d1 create`
+# before deploying. The placeholder below is a clearly-fake UUID so
+# accidentally deploying without replacing it fails loudly rather than
+# silently writing to someone else's database.
+[[d1_databases]]
+binding = "DB"
+database_name = "culpert-archive"
+database_id = "00000000-0000-0000-0000-000000000000"  # REPLACE BEFORE DEPLOY

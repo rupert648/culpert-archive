@@ -26,10 +26,13 @@ cargo install worker-build
 npm install -g wrangler          # or: npx wrangler@latest <cmd>
 
 # Local auth token for `wrangler dev`. `.dev.vars` is gitignored.
-# Any non-empty string works locally; pick something memorable.
 echo 'AUTH_TOKEN=local-dev-secret' > .dev.vars
 
-# Run locally — uses .wrangler/state/ as simulated R2/D1, no deploy needed.
+# Apply the schema to the *local* D1 sim (idempotent — re-running is safe).
+wrangler d1 execute culpert-archive --local --file=migrations/0001_init.sql
+
+# Run locally. Uses .wrangler/state/ as simulated R2/D1 — no Cloudflare
+# account needed for the local flow.
 wrangler dev
 ```
 
@@ -40,16 +43,54 @@ Then:
 curl http://localhost:8787/v1/health
 # → {"status":"ok","version":"0.0.1"}
 
-# Requires the AUTH_TOKEN from .dev.vars.
+# Auth-flow smoke test.
 curl -H "Authorization: Bearer local-dev-secret" \
      http://localhost:8787/v1/auth/test
 # → {"message":"authenticated"}
 
-# Without the header, or with a wrong token:
-curl -i http://localhost:8787/v1/auth/test
-# → HTTP/1.1 401 Unauthorized
-# → {"error":"missing Authorization header"}
+# Upload a profile keyed by commit SHA (raw .pb.gz body).
+#   --data-binary preserves the bytes; -H sets the content-type so
+#   workers doesn't try to parse the body as form data.
+SHA=$(echo -n "demo" | shasum -a 256 | cut -d' ' -f1)   # any hex string
+curl -i -X POST \
+  -H "Authorization: Bearer local-dev-secret" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @/tmp/example-macros.pb.gz \
+  "http://localhost:8787/v1/profiles/$SHA?branch=main"
+# → HTTP/1.1 201 Created
+# → {"commit_sha":"...","branch":"main","uploaded_at":...,"size_bytes":...}
 ```
+
+## Deploying to Cloudflare
+
+```sh
+# 1. Auth + resources
+wrangler login
+wrangler r2 bucket create culpert-profiles
+wrangler d1 create culpert-archive
+# → copy the printed database_id into wrangler.toml's [[d1_databases]] block
+
+# 2. Apply schema to the remote DB
+wrangler d1 execute culpert-archive --remote --file=migrations/0001_init.sql
+
+# 3. Set the production auth token
+openssl rand -hex 32 | tee /tmp/culpert-token
+cat /tmp/culpert-token | wrangler secret put AUTH_TOKEN
+# Save /tmp/culpert-token securely — clients need it. Then `rm /tmp/culpert-token`.
+
+# 4. Deploy
+wrangler deploy
+```
+
+## HTTP surface (v0.1, in progress)
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| `GET`  | `/v1/health` | none | liveness check |
+| `GET`  | `/v1/auth/test` | required | bearer-token smoke test |
+| `POST` | `/v1/profiles/{commit_sha}?branch=...` | required | upload a `.pb.gz` profile |
+
+Coming next: `GET /v1/profiles/{commit_sha}`, `GET /v1/profiles/{commit_sha}/info`, `GET /v1/profiles/latest?branch=...`, `GET /v1/profiles` (list).
 
 ## Deploying
 
