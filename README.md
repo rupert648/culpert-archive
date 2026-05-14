@@ -25,6 +25,10 @@ cargo install worker-build
 # wrangler` would pull the abandoned Rust-based wrangler 1.x — don't.
 npm install -g wrangler          # or: npx wrangler@latest <cmd>
 
+# Local auth token for `wrangler dev`. `.dev.vars` is gitignored.
+# Any non-empty string works locally; pick something memorable.
+echo 'AUTH_TOKEN=local-dev-secret' > .dev.vars
+
 # Run locally — uses .wrangler/state/ as simulated R2/D1, no deploy needed.
 wrangler dev
 ```
@@ -32,8 +36,19 @@ wrangler dev
 Then:
 
 ```sh
+# No auth required.
 curl http://localhost:8787/v1/health
 # → {"status":"ok","version":"0.0.1"}
+
+# Requires the AUTH_TOKEN from .dev.vars.
+curl -H "Authorization: Bearer local-dev-secret" \
+     http://localhost:8787/v1/auth/test
+# → {"message":"authenticated"}
+
+# Without the header, or with a wrong token:
+curl -i http://localhost:8787/v1/auth/test
+# → HTTP/1.1 401 Unauthorized
+# → {"error":"missing Authorization header"}
 ```
 
 ## Deploying
