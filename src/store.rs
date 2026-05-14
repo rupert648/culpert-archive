@@ -9,7 +9,7 @@
 //! `profiles/{commit_sha}.pb.gz`; D1 stores the searchable metadata
 //! (commit_sha, branch, uploaded_at, size_bytes).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::JsValue;
 use worker::*;
 
@@ -26,8 +26,13 @@ const R2_PREFIX: &str = "profiles/";
 
 /// One row's worth of profile metadata. Returned by every read /
 /// write path; serialised into JSON for the `info` / `list` /
-/// upload-success responses.
-#[derive(Debug, Serialize)]
+/// upload-success responses, and deserialised directly from D1 via
+/// `D1PreparedStatement::first` / `.all().results()`.
+///
+/// Field names match the SQLite column names (see
+/// `migrations/0001_init.sql`), so the serde-wasm-bindgen mapping is
+/// direct.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ProfileInfo {
     pub commit_sha: String,
     pub branch: Option<String>,
@@ -118,6 +123,150 @@ pub async fn put_profile(
         uploaded_at: now_secs as i64,
         size_bytes: size as i64,
     })
+}
+
+/// Fetch the raw bytes of a previously-uploaded profile.
+///
+/// Returns `Ok(None)` when the key isn't in R2 (translates to 404 at
+/// the handler layer). `Err(Response)` only fires on R2 connectivity
+/// failures — already 5xx-shaped.
+pub async fn get_profile(
+    env: &Env,
+    commit_sha: &str,
+) -> std::result::Result<Option<Vec<u8>>, Response> {
+    if !is_valid_commit_sha(commit_sha) {
+        return Err(error(400, "invalid commit_sha"));
+    }
+    let bucket = env
+        .bucket("PROFILES")
+        .map_err(|e| error(500, &format!("R2 binding missing: {e}")))?;
+
+    let object = bucket
+        .get(r2_key(commit_sha))
+        .execute()
+        .await
+        .map_err(|e| error(500, &format!("R2 get failed: {e}")))?;
+
+    let Some(object) = object else {
+        return Ok(None);
+    };
+
+    let body = object
+        .body()
+        .ok_or_else(|| error(500, "R2 object had no body"))?;
+    let bytes = body
+        .bytes()
+        .await
+        .map_err(|e| error(500, &format!("R2 body read failed: {e}")))?;
+    Ok(Some(bytes))
+}
+
+/// D1-only lookup: return the indexed metadata for a single profile.
+/// No R2 access. Returns `Ok(None)` if the SHA isn't in the index.
+pub async fn get_info(
+    env: &Env,
+    commit_sha: &str,
+) -> std::result::Result<Option<ProfileInfo>, Response> {
+    if !is_valid_commit_sha(commit_sha) {
+        return Err(error(400, "invalid commit_sha"));
+    }
+    let db = env
+        .d1("DB")
+        .map_err(|e| error(500, &format!("D1 binding missing: {e}")))?;
+
+    let info: Option<ProfileInfo> = db
+        .prepare(
+            "SELECT commit_sha, branch, uploaded_at, size_bytes
+             FROM profiles
+             WHERE commit_sha = ?",
+        )
+        .bind(&[JsValue::from_str(commit_sha)])
+        .map_err(|e| error(500, &format!("D1 bind failed: {e}")))?
+        .first(None)
+        .await
+        .map_err(|e| error(500, &format!("D1 query failed: {e}")))?;
+
+    Ok(info)
+}
+
+/// Most recent profile for the given branch. CI's main use case:
+/// fetch the baseline for the branch being merged into before running
+/// `culpert diff`.
+///
+/// `Some(_)` if at least one row matches, `None` if not. R2 access
+/// doesn't happen here — handlers chain this with `get_profile` for
+/// the bytes.
+pub async fn latest_for_branch(
+    env: &Env,
+    branch: &str,
+) -> std::result::Result<Option<ProfileInfo>, Response> {
+    let db = env
+        .d1("DB")
+        .map_err(|e| error(500, &format!("D1 binding missing: {e}")))?;
+
+    let info: Option<ProfileInfo> = db
+        .prepare(
+            "SELECT commit_sha, branch, uploaded_at, size_bytes
+             FROM profiles
+             WHERE branch = ?
+             ORDER BY uploaded_at DESC
+             LIMIT 1",
+        )
+        .bind(&[JsValue::from_str(branch)])
+        .map_err(|e| error(500, &format!("D1 bind failed: {e}")))?
+        .first(None)
+        .await
+        .map_err(|e| error(500, &format!("D1 query failed: {e}")))?;
+
+    Ok(info)
+}
+
+/// Caps the list endpoint to a sensible page size. v0.1 has no
+/// pagination cursor — callers paginate by re-querying with a tighter
+/// `before` time filter, which we don't expose yet either. If anyone
+/// asks, v0.1.1 adds `?before=<timestamp>&limit=<n>`.
+pub const MAX_LIST_LIMIT: usize = 100;
+
+/// List profiles newest-first. Optionally filter to a single branch.
+pub async fn list_profiles(
+    env: &Env,
+    branch: Option<&str>,
+    limit: usize,
+) -> std::result::Result<Vec<ProfileInfo>, Response> {
+    let limit = limit.clamp(1, MAX_LIST_LIMIT) as f64;
+
+    let db = env
+        .d1("DB")
+        .map_err(|e| error(500, &format!("D1 binding missing: {e}")))?;
+
+    // SQLite's `WHERE (?1 IS NULL OR branch = ?1)` neatly handles the
+    // "no filter" case in one prepared statement.
+    let stmt = db
+        .prepare(
+            "SELECT commit_sha, branch, uploaded_at, size_bytes
+             FROM profiles
+             WHERE (?1 IS NULL OR branch = ?1)
+             ORDER BY uploaded_at DESC
+             LIMIT ?2",
+        )
+        .bind(&[
+            match branch {
+                Some(s) if !s.is_empty() => JsValue::from_str(s),
+                _ => JsValue::NULL,
+            },
+            JsValue::from_f64(limit),
+        ])
+        .map_err(|e| error(500, &format!("D1 bind failed: {e}")))?;
+
+    let result = stmt
+        .all()
+        .await
+        .map_err(|e| error(500, &format!("D1 query failed: {e}")))?;
+
+    let rows: Vec<ProfileInfo> = result
+        .results()
+        .map_err(|e| error(500, &format!("D1 result decode failed: {e}")))?;
+    Ok(rows)
 }
 
 /// A commit SHA is one of git's hash flavours; both SHA-1 (40 chars)

@@ -82,15 +82,39 @@ cat /tmp/culpert-token | wrangler secret put AUTH_TOKEN
 wrangler deploy
 ```
 
-## HTTP surface (v0.1, in progress)
+## HTTP surface (v0.1)
 
 | Method | Path | Auth | Notes |
 |---|---|---|---|
 | `GET`  | `/v1/health` | none | liveness check |
 | `GET`  | `/v1/auth/test` | required | bearer-token smoke test |
-| `POST` | `/v1/profiles/{commit_sha}?branch=...` | required | upload a `.pb.gz` profile |
+| `POST` | `/v1/profiles/{sha}?branch=...` | required | upload a `.pb.gz` profile |
+| `GET`  | `/v1/profiles/{sha}` | required | download the raw `.pb.gz` |
+| `GET`  | `/v1/profiles/{sha}/info` | required | metadata only — D1 row as JSON |
+| `GET`  | `/v1/profiles/latest?branch=main` | required | most recent profile on a branch |
+| `GET`  | `/v1/profiles?branch=main&limit=20` | required | list, newest first |
 
-Coming next: `GET /v1/profiles/{commit_sha}`, `GET /v1/profiles/{commit_sha}/info`, `GET /v1/profiles/latest?branch=...`, `GET /v1/profiles` (list).
+### CI-flow recipe
+
+```sh
+# In CI: upload the just-captured profile under this commit
+curl --fail-with-body -X POST \
+  -H "Authorization: Bearer $CULPERT_TOKEN" \
+  --data-binary @/tmp/profile.pb.gz \
+  "$CULPERT_ARCHIVE/v1/profiles/$GITHUB_SHA?branch=$GITHUB_HEAD_REF"
+
+# Pull the latest main as a baseline
+curl --fail-with-body -o /tmp/baseline.pb.gz \
+  -H "Authorization: Bearer $CULPERT_TOKEN" \
+  "$CULPERT_ARCHIVE/v1/profiles/latest?branch=main"
+
+# Diff (the CLI does the math; the worker is just storage)
+culpert diff /tmp/baseline.pb.gz /tmp/profile.pb.gz \
+  --format markdown >> "$GITHUB_STEP_SUMMARY"
+culpert diff /tmp/baseline.pb.gz /tmp/profile.pb.gz \
+  --threshold-bytes 1048576 --threshold-pct 10
+# ↑ exit 1 => fail the build on regression
+```
 
 ## Deploying
 
