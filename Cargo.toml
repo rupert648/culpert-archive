@@ -10,7 +10,9 @@ repository = "https://github.com/rupert648/culpert-archive"
 crate-type = ["cdylib"]
 
 [dependencies]
-worker = "0.6"
+# `worker-build` (installed by wrangler's custom build step) requires
+# at least 0.8.3. Pinning to 0.8 lets cargo pick compatible patches.
+worker = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Constant-time bearer-token comparison. Three lines if we wanted to
