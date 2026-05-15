@@ -139,16 +139,43 @@ If `auth/test` returns `{"message":"authenticated"}`, you're good.
 
 ## CI integration
 
-GitHub Actions example. Replace `$CULPERT_ARCHIVE` with your worker URL and put `$CULPERT_TOKEN` in repo secrets.
+The recommended path uses the [published `culpert-cli`](https://crates.io/crates/culpert-cli) plus the [`culpert-diff` composite action](https://github.com/rupert648/culpert/tree/main/.github/actions/culpert-diff) shipped from the main culpert repo. That action wraps upload + pull baseline + diff + sticky PR comment in a single `uses:` block.
+
+Setup:
+
+1. **Repo variable** `CULPERT_ARCHIVE` = your worker URL (e.g. `https://culpert-archive.<your-subdomain>.workers.dev`).
+2. **Repo secret** `CULPERT_TOKEN` = the `AUTH_TOKEN` you set via `wrangler secret put`.
+3. Add the workflow steps below.
 
 ```yaml
+- name: Install culpert CLI
+  run: cargo install --locked culpert-cli
+
 - name: Capture profile
   run: |
-    # Whatever produces your .pb.gz — bench harness, instrumented binary,
-    # culpert::install + culpert::snapshot dump, etc.
+    # Whatever produces your .pb.gz — bench harness, instrumented
+    # binary that snapshots with `culpert::snapshot`, etc. The action
+    # is content-agnostic; it just needs a path.
     cargo run --release -p my-bench > /tmp/profile.pb.gz
 
-- name: Upload profile keyed by this commit
+- name: culpert-diff (upload + pull baseline + diff + sticky comment)
+  uses: rupert648/culpert/.github/actions/culpert-diff@v0.1.0
+  with:
+    archive-url:   ${{ vars.CULPERT_ARCHIVE }}
+    archive-token: ${{ secrets.CULPERT_TOKEN }}
+    profile:       /tmp/profile.pb.gz
+    # Warn-only first; flip to "true" once main has a stable baseline.
+    fail-on-regression: "false"
+```
+
+On `pull_request` events, the diff posts as a sticky comment on the PR (edited in place across pushes). On `push` events it lands in the workflow run's Summary tab. See the action's [`action.yml`](https://github.com/rupert648/culpert/blob/main/.github/actions/culpert-diff/action.yml) for all the inputs (baseline-branch, thresholds, sticky-comment toggle, override branch / commit-sha, etc.).
+
+### Or roll your own with `curl`
+
+If you'd rather not pull in the CLI (e.g. non-Rust service, or want full control of the workflow shape), the same flow with raw `curl` and `culpert` invocations is also fine — the worker's HTTP surface is straightforward:
+
+```yaml
+- name: Upload
   run: |
     curl --fail-with-body -X POST \
       -H "Authorization: Bearer $CULPERT_TOKEN" \
@@ -167,17 +194,12 @@ GitHub Actions example. Replace `$CULPERT_ARCHIVE` with your worker URL and put 
     CULPERT_ARCHIVE: ${{ vars.CULPERT_ARCHIVE }}
     CULPERT_TOKEN:   ${{ secrets.CULPERT_TOKEN }}
 
-- name: Post diff summary
+- name: Diff
   run: |
     culpert diff /tmp/baseline.pb.gz /tmp/profile.pb.gz \
       --format markdown >> "$GITHUB_STEP_SUMMARY"
-
-- name: Gate on regressions
-  run: |
-    # `culpert diff` exits 1 if any row classifies as a regression
-    # after both threshold gates pass.
     culpert diff /tmp/baseline.pb.gz /tmp/profile.pb.gz \
-      --threshold-bytes 1048576 --threshold-pct 10
+      --threshold-bytes 1048576 --threshold-pct 10  # exit 1 = regression
 ```
 
 The diff itself runs in the CI runner, not in the worker. The worker stays a dumb store — no pprof parsing, no symbol resolution, no threshold math. That keeps the wasm bundle tiny and the security surface flat (no decompression / proto decode on hostile input).
