@@ -137,6 +137,85 @@ curl -s -H "Authorization: Bearer $TOKEN" "$WORKER/v1/auth/test"
 
 If `auth/test` returns `{"message":"authenticated"}`, you're good.
 
+## Protecting with Cloudflare Access (optional, recommended for internal-only)
+
+For internal-only deployments, put **Cloudflare Access** in front of the worker on top of the existing bearer-token check. Two layers of auth: Access at the edge (identity-provider login for humans, service tokens for CI), then the worker's bearer-token check runs after Access passes.
+
+The Cloudflare Worker code doesn't change — Access enforces at the edge before forwarding requests. The CLI side picks up two extra headers when configured.
+
+### Dashboard setup
+
+1. Decide between two hostname patterns:
+
+   - **Disable `workers_dev` + use a custom domain** (recommended for production internal tools). Edit `wrangler.toml` to add `workers_dev = false` and bind a `routes` entry to the custom domain you want (e.g. `culpert-archive.internal.example.com`). Redeploy.
+   - **Keep `workers_dev = true`** and apply Access to the `<worker>.<account>.workers.dev` URL directly. Quicker; fine for non-production.
+
+2. Zero Trust → **Access controls → Applications → Create new application → Self-hosted and private**. Set the public hostname to the worker URL (or your custom domain).
+
+3. Add **Policy 1** for human access (skip if CI-only):
+   - Action: `Allow`
+   - Rule: `Emails ending in @example.com` (or whatever identity provider rule fits)
+
+4. Add **Policy 2** for CI:
+   - Action: `Service Auth`
+   - Rule: `Service Token` = (the token created in the next step)
+
+5. Zero Trust → **Service credentials → Service Tokens → Create**. Name it something like `culpert-archive-ci`. Copy the **Client ID** and **Client Secret** — the secret is shown once.
+
+### Client-side configuration
+
+Install `culpert-cli` with the optional Access feature:
+
+```sh
+cargo install --locked --features cloudflare-access culpert-cli
+```
+
+The `cloudflare-access` feature adds `--cf-access-client-id` and `--cf-access-client-secret` flags to `upload` and `pull`, with `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` env-var fallbacks. Default builds don't carry these flags (so non-Access deployments stay unchanged).
+
+In CI workflows for an Access-protected archive:
+
+```yaml
+- name: Install culpert CLI (with Cloudflare Access support)
+  run: cargo install --locked --features cloudflare-access culpert-cli
+
+- name: culpert-diff
+  uses: rupert648/culpert/.github/actions/culpert-diff@v0.1.1
+  with:
+    archive-url:          ${{ vars.CULPERT_ARCHIVE }}
+    archive-token:        ${{ secrets.CULPERT_TOKEN }}
+    profile:              /tmp/my-profile.pb.gz
+    # Forwarded as CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET env
+    # vars to every culpert-cli call.
+    access-client-id:     ${{ secrets.CF_ACCESS_CLIENT_ID }}
+    access-client-secret: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+```
+
+For raw `curl`:
+
+```sh
+curl -X POST \
+  -H "Authorization: Bearer $CULPERT_TOKEN" \
+  -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" \
+  -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  --data-binary @/tmp/profile.pb.gz \
+  "$CULPERT_ARCHIVE/v1/profiles/$GITHUB_SHA?branch=$GITHUB_REF_NAME"
+```
+
+### How the headers flow
+
+```
+client                 Cloudflare edge                 worker
+──────                 ───────────────                 ──────
+sends:                 validates CF-Access-*,          sees:
+  Authorization        strips them, injects              Authorization
+  CF-Access-Client-Id  Cf-Access-Jwt-Assertion           Cf-Access-Jwt-Assertion
+  CF-Access-Client-S.  in the forwarded request.         (NOT the Client-Id/Secret)
+                                                       runs existing bearer check
+                                                       on Authorization
+```
+
+The worker never sees the Access service-token secret — Cloudflare strips it at the edge. The worker could verify the injected JWT for defence in depth; not done in v0.1.x (the bearer-token check inside the worker is the after-Access gate, and the edge has already enforced Access policy).
+
 ## CI integration
 
 The recommended path uses the [published `culpert-cli`](https://crates.io/crates/culpert-cli) plus the [`culpert-diff` composite action](https://github.com/rupert648/culpert/tree/main/.github/actions/culpert-diff) shipped from the main culpert repo. That action wraps upload + pull baseline + diff + sticky PR comment in a single `uses:` block.
@@ -159,7 +238,7 @@ Setup:
     cargo run --release -p my-bench > /tmp/profile.pb.gz
 
 - name: culpert-diff (upload + pull baseline + diff + sticky comment)
-  uses: rupert648/culpert/.github/actions/culpert-diff@v0.1.0
+  uses: rupert648/culpert/.github/actions/culpert-diff@v0.1.1
   with:
     archive-url:   ${{ vars.CULPERT_ARCHIVE }}
     archive-token: ${{ secrets.CULPERT_TOKEN }}
